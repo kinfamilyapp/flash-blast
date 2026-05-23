@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Flash Blast</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;}
+body{background:#000;overflow:hidden;font-family:Arial,sans-serif;cursor:none;}
+canvas{display:block;}
+#ui{position:absolute;top:0;left:0;width:100%;pointer-events:none;}
+#scores{display:flex;justify-content:space-between;padding:10px 20px;background:rgba(0,0,0,0.7);}
+.score-box{text-align:center;padding:6px 16px;border-radius:8px;}
+.red-box{background:rgba(220,50,50,0.3);border:1px solid #e55;}
+.blue-box{background:rgba(50,100,220,0.3);border:1px solid #55e;}
+.team-label{font-size:11px;color:#aaa;text-transform:uppercase;letter-spacing:1px;}
+.score-val{font-size:22px;font-weight:bold;color:#fff;}
+.controls{font-size:10px;color:#888;margin-top:2px;}
+#overlay{position:absolute;top:0;left:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.85);pointer-events:all;cursor:default;}
+#overlay-box{text-align:center;color:#fff;}
+#overlay-box h1{font-size:40px;margin-bottom:8px;}
+#overlay-box p{font-size:16px;color:#aaa;margin-bottom:24px;}
+#overlay-box button{background:#fff;color:#000;border:none;padding:12px 32px;font-size:16px;border-radius:8px;cursor:pointer;font-weight:bold;margin:6px;}
+#overlay-box button:hover{background:#ddd;}
+#cursor-hint{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);color:#555;font-size:11px;pointer-events:none;}
+#reset-btn{position:absolute;bottom:12px;right:20px;background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.25);color:#fff;font-size:11px;padding:4px 14px;border-radius:6px;cursor:pointer;pointer-events:all;letter-spacing:1px;}
+#reset-btn:hover{background:rgba(255,255,255,0.2);}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">
+  <div id="scores">
+    <div class="score-box red-box">
+      <div class="team-label">🔴 Red Team</div>
+      <div class="score-val" id="rs">0</div>
+      <div class="controls">Left click = thrust</div>
+    </div>
+    <div style="text-align:center;color:#fff;padding:6px;">
+      <div style="font-size:18px;font-weight:bold;letter-spacing:3px;color:#ff0;">FLASH BLAST</div>
+      <div style="font-size:11px;color:#aaa;">First to 300 wins</div>
+    </div>
+    <div class="score-box blue-box">
+      <div class="team-label">🔵 Blue Team</div>
+      <div class="score-val" id="bs">0</div>
+      <div class="controls">Right click = thrust</div>
+    </div>
+  </div>
+</div>
+<div id="overlay">
+  <div id="overlay-box">
+    <div style="font-size:48px;margin-bottom:8px;">🚀</div>
+    <h1 style="color:#ff0;letter-spacing:4px;">FLASH BLAST</h1>
+    <p>Move your mouse to steer · Left click = Red thrust · Right click = Blue thrust</p>
+    <p style="font-size:13px;margin-bottom:20px;color:#777;">Claim all planets · Crash rivals · First to 300 wins!</p>
+    <button onclick="startGame()">LAUNCH ROCKETS</button>
+  </div>
+</div>
+<button id="reset-btn" onclick="resetGame()">↺ RESET</button>
+<div id="cursor-hint">Move mouse to steer both rockets · Left click = Red thrust · Right click = Blue thrust</div>
+<script>
+const canvas=document.getElementById('c');
+const ctx=canvas.getContext('2d');
+let W,H,stars=[],planets=[],rockets=[],gameRunning=false,animId;
+let mouseX=0,mouseY=0,leftDown=false,rightDown=false;
+let audioCtx=null;
+let particles=[];
+
+function getAudio(){if(!audioCtx)audioCtx=new(window.AudioContext||window.webkitAudioContext)();return audioCtx;}
+
+function playPlanetClaim(team){
+  const ac=getAudio();
+  const notes=team==='red'?[523,659,784,1047]:[523,698,880,1175];
+  notes.forEach((freq,i)=>{
+    const o=ac.createOscillator();
+    const g=ac.createGain();
+    const t=ac.currentTime+i*0.1;
+    o.connect(g);g.connect(ac.destination);
+    o.type='sine';
+    o.frequency.setValueAtTime(freq,t);
+    o.frequency.exponentialRampToValueAtTime(freq*1.5,t+0.12);
+    g.gain.setValueAtTime(0,t);
+    g.gain.linearRampToValueAtTime(0.25,t+0.02);
+    g.gain.exponentialRampToValueAtTime(0.001,t+0.25);
+    o.start(t);o.stop(t+0.3);
+  });
+  // sparkle layer
+  const o2=ac.createOscillator();
+  const g2=ac.createGain();
+  const lfo=ac.createOscillator();
+  const lfoG=ac.createGain();
+  lfo.connect(lfoG);lfoG.connect(o2.frequency);
+  o2.connect(g2);g2.connect(ac.destination);
+  o2.type='triangle';o2.frequency.value=1800;
+  lfo.type='sine';lfo.frequency.value=18;lfoG.gain.value=300;
+  const t0=ac.currentTime+0.35;
+  g2.gain.setValueAtTime(0.15,t0);
+  g2.gain.exponentialRampToValueAtTime(0.001,t0+0.4);
+  lfo.start(t0);o2.start(t0);lfo.stop(t0+0.45);o2.stop(t0+0.45);
+}
+
+function playCollision(){
+  const ac=getAudio();
+  const buf=ac.createBuffer(1,ac.sampleRate*0.25,ac.sampleRate);
+  const d=buf.getChannelData(0);
+  for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/d.length,1.5);
+  const src=ac.createBufferSource();
+  const g=ac.createGain();
+  const filt=ac.createBiquadFilter();
+  filt.type='bandpass';filt.frequency.value=220;filt.Q.value=0.8;
+  src.buffer=buf;src.connect(filt);filt.connect(g);g.connect(ac.destination);
+  g.gain.value=0.5;src.start();
+}
+
+function playThrust(team){
+  const ac=getAudio();
+  const o=ac.createOscillator();
+  const g=ac.createGain();
+  o.connect(g);g.connect(ac.destination);
+  o.type='sawtooth';
+  o.frequency.value=team==='red'?80:100;
+  g.gain.setValueAtTime(0.04,ac.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+0.08);
+  o.start();o.stop(ac.currentTime+0.08);
+}
+
+function playWin(){
+  const ac=getAudio();
+  const melody=[523,659,784,1047,1319,1047,1319,1568];
+  melody.forEach((f,i)=>{
+    const o=ac.createOscillator();
+    const g=ac.createGain();
+    o.connect(g);g.connect(ac.destination);
+    const t=ac.currentTime+i*0.13;
+    o.type='square';o.frequency.value=f;
+    g.gain.setValueAtTime(0.15,t);
+    g.gain.exponentialRampToValueAtTime(0.001,t+0.18);
+    o.start(t);o.stop(t+0.2);
+  });
+}
+
+const PLANET_DATA=[
+  {name:'Pyrex',color:'#ff6633',glow:'#ff3300',points:20,r:28},
+  {name:'Solara',color:'#ffaa00',glow:'#ff7700',points:35,r:32},
+  {name:'Vendus',color:'#66aaff',glow:'#3388ff',points:50,r:26},
+  {name:'Marvon',color:'#aa55ff',glow:'#7700ff',points:65,r:30},
+  {name:'Zelthra',color:'#00ffaa',glow:'#00cc77',points:80,r:24},
+  {name:'Nexaris',color:'#ff44aa',glow:'#cc0077',points:100,r:22},
+  {name:'Dravon',color:'#ff2255',glow:'#cc0033',points:45,r:27},
+  {name:'Cryos',color:'#aaeeff',glow:'#55ccff',points:55,r:23},
+  {name:'Torrath',color:'#ffdd44',glow:'#ccaa00',points:75,r:29},
+  {name:'Umbrix',color:'#cc88ff',glow:'#9900ff',points:90,r:21},
+];
+
+function resize(){W=canvas.width=window.innerWidth;H=canvas.height=window.innerHeight;}
+
+function makeStar(){return{x:Math.random()*W,y:Math.random()*H,r:Math.random()*1.5+0.3,b:Math.random()};}
+function initStars(){stars=[];for(let i=0;i<220;i++)stars.push(makeStar());}
+
+function placePlanets(){
+  planets=[];
+  const margin=120;
+  const shuffled=[...PLANET_DATA].sort(()=>Math.random()-0.5);
+  let attempts=0;
+  for(let pd of shuffled){
+    let placed=false;
+    while(!placed&&attempts<300){
+      attempts++;
+      const x=margin+Math.random()*(W-margin*2);
+      const y=110+Math.random()*(H-190);
+      let ok=true;
+      for(let p of planets){
+        const dx=p.x-x,dy=p.y-y;
+        if(Math.sqrt(dx*dx+dy*dy)<pd.r+p.r+90){ok=false;break;}
+      }
+      if(ok){
+        const speed=0.4+Math.random()*0.8;
+        const angle=Math.random()*Math.PI*2;
+        planets.push({...pd,x,y,claimed:null,claimAnim:0,pulse:0,
+          vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed,
+          wobble:Math.random()*Math.PI*2,wobbleSpeed:0.015+Math.random()*0.02});
+        placed=true;
+      }
+    }
+  }
+}
+
+function makeRocket(team,x,y,color){
+  return{team,x,y,vx:0,vy:0,angle:0,color,score:0,stun:0,trail:[],thrusting:false,thrustTick:0};
+}
+
+function initRockets(){
+  rockets=[
+    makeRocket('red',W*0.25,H*0.55,'#ff4444'),
+    makeRocket('blue',W*0.75,H*0.45,'#4488ff'),
+  ];
+  particles=[];
+}
+
+function startGame(){
+  document.getElementById('overlay').style.display='none';
+  resize();initStars();placePlanets();initRockets();
+  document.getElementById('rs').textContent='0';
+  document.getElementById('bs').textContent='0';
+  gameRunning=true;
+  if(animId)cancelAnimationFrame(animId);
+  loop();
+}
+
+function resetGame(){
+  gameRunning=false;
+  if(animId)cancelAnimationFrame(animId);
+  placePlanets();initRockets();
+  document.getElementById('rs').textContent='0';
+  document.getElementById('bs').textContent='0';
+  document.getElementById('overlay').style.display='none';
+  gameRunning=true;
+  loop();
+}
+
+function spawnParticles(x,y,color,count){
+  for(let i=0;i<count;i++){
+    const ang=Math.random()*Math.PI*2;
+    const spd=1+Math.random()*4;
+    particles.push({x,y,vx:Math.cos(ang)*spd,vy:Math.sin(ang)*spd,
+      r:2+Math.random()*3,life:1,color,decay:0.02+Math.random()*0.03});
+  }
+}
+
+function loop(){if(!gameRunning)return;update();draw();animId=requestAnimationFrame(loop);}
+
+let thrustSoundTick=0;
+function update(){
+  thrustSoundTick++;
+  for(let r of rockets){
+    if(r.stun>0){r.stun--;r.thrusting=false;continue;}
+    const isThrusting=(r.team==='red'&&leftDown)||(r.team==='blue'&&rightDown);
+    r.thrusting=isThrusting;
+    // Steer toward mouse
+    const dx=mouseX-r.x, dy=mouseY-r.y;
+    const targetAngle=Math.atan2(dy,dx);
+    let da=targetAngle-r.angle;
+    while(da>Math.PI)da-=Math.PI*2;
+    while(da<-Math.PI)da+=Math.PI*2;
+    r.angle+=da*0.08;
+    if(isThrusting){
+      r.vx+=Math.cos(r.angle)*0.22;
+      r.vy+=Math.sin(r.angle)*0.22;
+      if(thrustSoundTick%12===0)playThrust(r.team);
+    }
+    r.vx*=0.982;r.vy*=0.982;
+    const spd=Math.sqrt(r.vx*r.vx+r.vy*r.vy);
+    if(spd>5.5){r.vx=r.vx/spd*5.5;r.vy=r.vy/spd*5.5;}
+    r.trail.push({x:r.x,y:r.y});
+    if(r.trail.length>20)r.trail.shift();
+    r.x+=r.vx;r.y+=r.vy;
+    if(r.x<0)r.x=W;if(r.x>W)r.x=0;
+    if(r.y<0)r.y=H;if(r.y>H)r.y=0;
+  }
+  // Collision
+  const r0=rockets[0],r1=rockets[1];
+  const cdx=r0.x-r1.x,cdy=r0.y-r1.y;
+  const cdist=Math.sqrt(cdx*cdx+cdy*cdy)||1;
+  if(cdist<30){
+    // Push apart along collision axis so they never stay stuck
+    const nx=cdx/cdist,ny=cdy/cdist;
+    const overlap=30-cdist;
+    r0.x+=nx*(overlap/2+2);r0.y+=ny*(overlap/2+2);
+    r1.x-=nx*(overlap/2+2);r1.y-=ny*(overlap/2+2);
+    r0.vx=nx*4;r0.vy=ny*4;
+    r1.vx=-nx*4;r1.vy=-ny*4;
+    r0.stun=70;r1.stun=70;
+    spawnParticles((r0.x+r1.x)/2,(r0.y+r1.y)/2,'#ffff00',20);
+    playCollision();
+  }
+  // Move planets
+  for(let i=0;i<planets.length;i++){
+    const p=planets[i];
+    if(p.claimed)continue;
+    p.wobble+=p.wobbleSpeed;
+    p.vx+=Math.cos(p.wobble)*0.03;
+    p.vy+=Math.sin(p.wobble)*0.03;
+    const spd=Math.sqrt(p.vx*p.vx+p.vy*p.vy);
+    const maxSpd=1.2;
+    if(spd>maxSpd){p.vx=p.vx/spd*maxSpd;p.vy=p.vy/spd*maxSpd;}
+    p.x+=p.vx;p.y+=p.vy;
+    const margin=p.r+10;
+    if(p.x<margin){p.x=margin;p.vx=Math.abs(p.vx);}
+    if(p.x>W-margin){p.x=W-margin;p.vx=-Math.abs(p.vx);}
+    if(p.y<110){p.y=110;p.vy=Math.abs(p.vy);}
+    if(p.y>H-margin){p.y=H-margin;p.vy=-Math.abs(p.vy);}
+    // Planet to planet collision
+    for(let j=i+1;j<planets.length;j++){
+      const q=planets[j];
+      if(q.claimed)continue;
+      const dx=p.x-q.x,dy=p.y-q.y;
+      const dist=Math.sqrt(dx*dx+dy*dy)||1;
+      const minDist=p.r+q.r+8;
+      if(dist<minDist){
+        const nx=dx/dist,ny=dy/dist;
+        const overlap=(minDist-dist)/2;
+        p.x+=nx*overlap;p.y+=ny*overlap;
+        q.x-=nx*overlap;q.y-=ny*overlap;
+        const dvx=p.vx-q.vx,dvy=p.vy-q.vy;
+        const dot=dvx*nx+dvy*ny;
+        p.vx-=dot*nx;p.vy-=dot*ny;
+        q.vx+=dot*nx;q.vy+=dot*ny;
+      }
+    }
+  }
+  // Planet claim
+  for(let p of planets){
+    if(p.claimed)continue;
+    for(let r of rockets){
+      const dx=r.x-p.x,dy=r.y-p.y;
+      if(Math.sqrt(dx*dx+dy*dy)<p.r+16){
+        p.claimed=r.team;p.claimAnim=50;
+        r.score+=p.points;
+        document.getElementById(r.team==='red'?'rs':'bs').textContent=r.score;
+        spawnParticles(p.x,p.y,r.color,35);
+        playPlanetClaim(r.team);
+        if(r.score>=300){setTimeout(()=>endGame(r.team),400);return;}
+      }
+    }
+    if(p.claimAnim>0)p.claimAnim--;
+    p.pulse=(p.pulse||0)+0.04;
+  }
+  // Particles
+  for(let i=particles.length-1;i>=0;i--){
+    const p=particles[i];
+    p.x+=p.vx;p.y+=p.vy;p.vx*=0.94;p.vy*=0.94;
+    p.life-=p.decay;p.r*=0.97;
+    if(p.life<=0)particles.splice(i,1);
+  }
+}
+
+function draw(){
+  ctx.fillStyle='#000a18';ctx.fillRect(0,0,W,H);
+  // Stars
+  for(let s of stars){
+    const twinkle=0.5+0.5*Math.sin(Date.now()*0.001*s.b+s.x);
+    ctx.globalAlpha=0.3+twinkle*0.5;ctx.fillStyle='#fff';
+    ctx.beginPath();ctx.arc(s.x,s.y,s.r,0,Math.PI*2);ctx.fill();
+  }
+  ctx.globalAlpha=1;
+  // Planets
+  for(let p of planets){
+    ctx.save();
+    // Pulse glow
+    const pulse=p.claimed?0:0.5+0.5*Math.sin(p.pulse||0);
+    const glowR=p.r*(1.8+pulse*0.4);
+    const g=ctx.createRadialGradient(p.x,p.y,p.r*0.2,p.x,p.y,glowR*1.2);
+    g.addColorStop(0,p.glow+'55');g.addColorStop(1,'transparent');
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(p.x,p.y,glowR*1.2,0,Math.PI*2);ctx.fill();
+    // Body
+    const pg=ctx.createRadialGradient(p.x-p.r*0.3,p.y-p.r*0.3,p.r*0.1,p.x,p.y,p.r);
+    pg.addColorStop(0,lighten(p.color));pg.addColorStop(1,darken(p.color));
+    ctx.fillStyle=pg;ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,Math.PI*2);ctx.fill();
+    if(['Solara','Marvon'].includes(p.name)){
+      ctx.strokeStyle=p.color+'99';ctx.lineWidth=2;
+      ctx.beginPath();ctx.ellipse(p.x,p.y,p.r*1.7,p.r*0.4,0.4,0,Math.PI*2);ctx.stroke();
+    }
+    if(p.claimed){
+      ctx.strokeStyle=p.claimed==='red'?'#ff4444':'#4488ff';
+      ctx.lineWidth=2.5;ctx.globalAlpha=0.6+p.claimAnim*0.008;
+      ctx.beginPath();ctx.arc(p.x,p.y,p.r+6+p.claimAnim*0.4,0,Math.PI*2);ctx.stroke();
+      ctx.globalAlpha=1;
+    }
+    ctx.fillStyle='#fff';ctx.font='bold 11px Arial';ctx.textAlign='center';
+    ctx.fillText(p.name,p.x,p.y+p.r+14);
+    ctx.fillStyle=p.claimed?'#888':'#ff0';ctx.font='10px Arial';
+    ctx.fillText(p.claimed?'CLAIMED':'+'+p.points+'pts',p.x,p.y+p.r+26);
+    ctx.restore();
+  }
+  // Particles
+  for(let p of particles){
+    ctx.globalAlpha=p.life*0.9;ctx.fillStyle=p.color;
+    ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,Math.PI*2);ctx.fill();
+  }
+  ctx.globalAlpha=1;
+  // Rockets
+  for(let r of rockets){
+    for(let i=0;i<r.trail.length;i++){
+      ctx.globalAlpha=(i/r.trail.length)*0.3;
+      ctx.fillStyle=r.color;
+      ctx.beginPath();ctx.arc(r.trail[i].x,r.trail[i].y,2.5,0,Math.PI*2);ctx.fill();
+    }
+    ctx.globalAlpha=1;
+    ctx.save();ctx.translate(r.x,r.y);ctx.rotate(r.angle);
+    if(r.stun>0){
+      ctx.globalAlpha=0.5+0.5*Math.sin(r.stun*0.5);
+      ctx.strokeStyle='#ffff00';ctx.lineWidth=2;
+      ctx.beginPath();ctx.arc(0,0,18,0,Math.PI*2);ctx.stroke();
+      ctx.globalAlpha=1;
+    }
+    if(r.thrusting){
+      const fl=10+Math.random()*10;
+      ctx.fillStyle='#ffaa00';
+      ctx.beginPath();ctx.moveTo(-10,5);ctx.lineTo(-10-fl,0);ctx.lineTo(-10,-5);ctx.closePath();ctx.fill();
+      ctx.fillStyle='#ff4400';
+      ctx.beginPath();ctx.moveTo(-10,2.5);ctx.lineTo(-10-fl*0.6,0);ctx.lineTo(-10,-2.5);ctx.closePath();ctx.fill();
+    }
+    ctx.fillStyle=r.color;
+    ctx.beginPath();ctx.moveTo(14,0);ctx.lineTo(-10,7);ctx.lineTo(-6,0);ctx.lineTo(-10,-7);ctx.closePath();ctx.fill();
+    ctx.fillStyle='rgba(180,240,255,0.85)';
+    ctx.beginPath();ctx.arc(4,0,4,0,Math.PI*2);ctx.fill();
+    ctx.fillStyle='rgba(255,255,255,0.35)';ctx.fillRect(-8,-1,10,2);
+    ctx.restore();
+  }
+  // Custom cursor crosshair
+  ctx.save();
+  ctx.strokeStyle='rgba(255,255,255,0.7)';ctx.lineWidth=1.5;
+  ctx.beginPath();ctx.moveTo(mouseX-10,mouseY);ctx.lineTo(mouseX+10,mouseY);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(mouseX,mouseY-10);ctx.lineTo(mouseX,mouseY+10);ctx.stroke();
+  ctx.beginPath();ctx.arc(mouseX,mouseY,4,0,Math.PI*2);ctx.stroke();
+  ctx.restore();
+}
+
+function lighten(hex){let r=parseInt(hex.slice(1,3),16),g=parseInt(hex.slice(3,5),16),b=parseInt(hex.slice(5,7),16);return `rgb(${Math.min(255,r+60)},${Math.min(255,g+60)},${Math.min(255,b+60)})`;}
+function darken(hex){let r=parseInt(hex.slice(1,3),16),g=parseInt(hex.slice(3,5),16),b=parseInt(hex.slice(5,7),16);return `rgb(${Math.max(0,r-40)},${Math.max(0,g-40)},${Math.max(0,b-40)})`;}
+
+function endGame(team){
+  gameRunning=false;
+  playWin();
+  const ov=document.getElementById('overlay');
+  const ob=document.getElementById('overlay-box');
+  ov.style.display='flex';
+  const color=team==='red'?'#ff4444':'#4488ff';
+  const rs=rockets[0].score,bs=rockets[1].score;
+  ob.innerHTML=`<div style="font-size:52px;margin-bottom:8px;">🏆</div>
+    <h1 style="color:${color};letter-spacing:3px;">${team.toUpperCase()} TEAM WINS!</h1>
+    <p style="margin:12px 0;font-size:18px;">Red: ${rs} pts &nbsp;|&nbsp; Blue: ${bs} pts</p>
+    <p style="color:#aaa;font-size:13px;margin-bottom:20px;">Flash Blast champion crowned!</p>
+    <button onclick="startGame()">PLAY AGAIN</button>`;
+}
+
+canvas.addEventListener('mousemove',e=>{mouseX=e.clientX;mouseY=e.clientY;});
+canvas.addEventListener('mousedown',e=>{
+  if(e.button===0)leftDown=true;
+  if(e.button===2)rightDown=true;
+});
+canvas.addEventListener('mouseup',e=>{
+  if(e.button===0)leftDown=false;
+  if(e.button===2)rightDown=false;
+});
+canvas.addEventListener('contextmenu',e=>e.preventDefault());
+window.addEventListener('resize',()=>{if(gameRunning){resize();placePlanets();}else resize();});
+resize();
+</script>
+</body></html>
